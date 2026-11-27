@@ -1,0 +1,692 @@
+diff --git a/crates/prowave-app/src/flex_edit.rs b/crates/prowave-app/src/flex_edit.rs
+index 073b0b1..5bad2fc 100644
+--- a/crates/prowave-app/src/flex_edit.rs
++++ b/crates/prowave-app/src/flex_edit.rs
+@@ -29,6 +29,10 @@ pub struct FlexEdit {
+     pub pitch: Vec<PitchShift>,
+     /// The recording the edit starts from (the region's `file` is the result).
+     pub original: AudioFile,
++    /// The whole region moved in pitch by this many semitones, the length unchanged.
++    pub tone: i8,
++    /// Made only to change the tone: Flex itself is off, so the region can still be split.
++    pub tone_only: bool,
+     /// The [`FlexEdit::fingerprint`] the region's `file` was made for (0: not made yet).
+     pub rendered: u64,
+ }
+@@ -40,6 +44,8 @@ impl FlexEdit {
+             markers: Vec::new(),
+             pitch: Vec::new(),
+             original,
++            tone: 0,
++            tone_only: false,
+             rendered: 0,
+         }
+     }
+@@ -73,6 +79,10 @@ impl FlexEdit {
+             mix(p.end.to_bits());
+             mix(u64::from(p.semitones.to_bits()));
+         }
++        if self.tone != 0 {
++            mix(0x70fe);
++            mix(self.tone as u64);
++        }
+         h.max(1)
+     }
+ 
+@@ -88,7 +98,7 @@ impl FlexEdit {
+ 
+     /// Nothing is moved: the region plays the recording itself.
+     pub fn is_neutral(&self) -> bool {
+-        self.markers.is_empty() && self.pitch.is_empty()
++        self.markers.is_empty() && self.pitch.is_empty() && self.tone == 0
+     }
+ 
+     /// Where moment `src` of the recording plays, in seconds from the region's start.
+@@ -210,7 +220,10 @@ pub fn set_mode(p: &mut Project, t: usize, r: usize, mode: FlexMode) {
+         return;
+     }
+     match &mut a.flex {
+-        Some(f) => f.mode = mode,
++        Some(f) => {
++            f.mode = mode;
++            f.tone_only = false;
++        }
+         None => a.flex = Some(FlexEdit::new(a.file.clone(), mode)),
+     }
+ }
+@@ -225,12 +238,53 @@ pub fn remove(p: &mut Project, t: usize, r: usize, ctx: &egui::Context) {
+     else {
+         return;
+     };
+-    if let Some(f) = a.flex.take() {
+-        *a = crate::import::audio_region(f.original, ctx);
++    // The tone is not a Flex edit: it stays.
++    if let Some(f) = a.flex.take_if(|f| !f.tone_only) {
++        let part = (a.start_frame, a.len_frames);
++        *a = crate::import::audio_region(f.original.clone(), ctx);
++        (a.start_frame, a.len_frames) = part;
++        if f.tone != 0 {
++            let mut keep = FlexEdit::new(f.original, f.mode);
++            (keep.tone, keep.tone_only) = (f.tone, true);
++            a.flex = Some(keep);
++        }
+         p.song_rev += 1;
+     }
+ }
+ 
++/// Most semitones the tone of a region moves, up or down.
++pub const MAX_TONE: i8 = 24;
++
++/// The tone of region `r` of track `t` in semitones.
++pub fn tone_of(p: &Project, t: usize, r: usize) -> i8 {
++    audio_of(p, t, r)
++        .and_then(|a| a.flex.as_ref())
++        .map_or(0, |f| f.tone)
++}
++
++/// Raises or lowers an audio region by whole semitones without changing its length. The sound
++/// is made in the background; the recording is not changed.
++pub fn set_tone(p: &mut Project, t: usize, r: usize, semitones: i8) {
++    let tone = semitones.clamp(-MAX_TONE, MAX_TONE);
++    let Some(a) = p
++        .tracks
++        .get_mut(t)
++        .and_then(|t| t.regions.get_mut(r))
++        .and_then(|r| r.audio.as_mut())
++    else {
++        return;
++    };
++    match &mut a.flex {
++        Some(f) => f.tone = tone,
++        None if tone != 0 => {
++            let mut f = FlexEdit::new(a.file.clone(), FlexMode::Polyphonic);
++            (f.tone, f.tone_only) = (tone, true);
++            a.flex = Some(f);
++        }
++        None => {}
++    }
++}
++
+ /// Starts a command on region `r` of track `t`.
+ pub fn start(p: &Project, s: &mut UiState, t: usize, r: usize, command: Command) {
+     let Some(a) = audio_of(p, t, r) else {
+@@ -784,6 +838,17 @@ fn render(edit: &FlexEdit, fingerprint: u64) -> Result<AudioFile, String> {
+         };
+         prowave_engine::shift_pitch(&timed, sr, &edit.pitch, mode)
+     };
++    let pitched = if edit.tone == 0 {
++        pitched
++    } else {
++        let whole = PitchShift {
++            start: 0.0,
++            // Past the end: the shift covers every frame, with no fade back to the recording.
++            end: (pitched.len() / 2) as f64 / f64::from(sr.max(1)) + 1.0,
++            semitones: f32::from(edit.tone),
++        };
++        prowave_engine::shift_pitch(&pitched, sr, &[whole], edit.mode)
++    };
+     prowave_engine::write_wav(&path, &pitched, sr).map_err(|e| e.to_string())?;
+     AudioFile::open(&path).map_err(|e| e.to_string())
+ }
+@@ -811,11 +876,15 @@ fn poll_renders(ctx: &egui::Context, p: &mut Project, s: &mut UiState) {
+                 let Some(a) = region.audio.as_mut() else {
+                     continue;
+                 };
+-                let Some(mut f) = a.flex.take().filter(|f| f.fingerprint() == fp) else {
++                // `take_if`: the edits of the other regions stay where they are.
++                let Some(mut f) = a.flex.take_if(|f| f.fingerprint() == fp) else {
+                     continue;
+                 };
+                 f.rendered = fp;
++                // A piece of a split goes on playing the same part of the new sound.
++                let part = (a.start_frame, a.len_frames);
+                 *a = crate::import::audio_region(file.clone(), ctx);
++                (a.start_frame, a.len_frames) = part;
+                 a.flex = Some(f);
+                 p.song_rev += 1;
+             }
+@@ -1065,6 +1134,58 @@ mod tests {
+         assert_eq!(nearest_in_key(70.0, -1), 70.0, "Bb is in F major");
+     }
+ 
++    fn hz_of(file: &AudioFile) -> f32 {
++        let stereo = file.read_stereo().unwrap();
++        let mono: Vec<f32> = stereo.chunks(2).map(|f| f[0]).collect();
++        let mut hz: Vec<f32> = prowave_engine::pitch_track(&mono, file.sample_rate)
++            .into_iter()
++            .flatten()
++            .collect();
++        hz.sort_by(f32::total_cmp);
++        hz[hz.len() / 2]
++    }
++
++    #[test]
++    fn tone_moves_the_pitch_keeps_the_length_and_still_lets_the_region_split() {
++        let dir = tempfile::tempdir().unwrap();
++        let wav = dir.path().join("a.wav");
++        write_notes(&wav, &[(0.0, 4.0, 69.0)], 4.0);
++        let (mut p, t) = project_with(&wav);
++        let frames = p.tracks[t].regions[0].audio.as_ref().unwrap().file.frames;
++        let mut s = UiState::new();
++        set_tone(&mut p, t, 0, 12);
++        settle(&mut p, &mut s);
++        let a = p.tracks[t].regions[0].audio.as_ref().unwrap();
++        assert!((hz_of(&a.file) - 880.0).abs() < 10.0, "{}", hz_of(&a.file));
++        assert_eq!(a.file.frames, frames);
++
++        // Saved and opened again, it is still a tone and not a Flex edit.
++        let (doc, _) = crate::project_io::to_doc(&p);
++        let saved = doc.tracks[t].regions[0].flex.as_ref().unwrap();
++        assert_eq!((saved.tone, saved.tone_only), (12, true));
++
++        // Split: both halves keep the tone, and can take another one each.
++        p.position_beats = 4.0;
++        s.tracks.select_only(t, 0);
++        crate::region_edit::split_at_playhead(&mut p, &mut s.tracks);
++        assert_eq!(p.tracks[t].regions.len(), 2);
++        assert_eq!((tone_of(&p, t, 0), tone_of(&p, t, 1)), (12, 12));
++        set_tone(&mut p, t, 1, -12);
++        settle(&mut p, &mut s);
++        let right = p.tracks[t].regions[1].audio.as_ref().unwrap();
++        assert!(right.plays_part());
++        assert!((hz_of(&right.file) - 440.0 / 2.0).abs() < 5.0);
++        assert_eq!(tone_of(&p, t, 0), 12, "the other piece keeps its tone");
++
++        // Back to 0 plays the recording; out-of-range values are held at the limit.
++        set_tone(&mut p, t, 0, 0);
++        settle(&mut p, &mut s);
++        let left = p.tracks[t].regions[0].audio.as_ref().unwrap();
++        assert_eq!(left.file.path, left.flex.as_ref().unwrap().original.path);
++        set_tone(&mut p, t, 0, 100);
++        assert_eq!(tone_of(&p, t, 0), MAX_TONE);
++    }
++
+     #[test]
+     fn quantize_moves_the_hits_to_the_grid_and_the_region_plays_the_result() {
+         let dir = tempfile::tempdir().unwrap();
+diff --git a/crates/prowave-app/src/inspector.rs b/crates/prowave-app/src/inspector.rs
+index e526f6d..f96f27c 100644
+--- a/crates/prowave-app/src/inspector.rs
++++ b/crates/prowave-app/src/inspector.rs
+@@ -657,9 +657,26 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &Meters) {
+         y += ROW_H;
+         label(&g, left, y, tr("Q-Swing:"), false);
+         y += ROW_H;
+-        label(&g, left, y, tr("Transpose:"), midi);
++        label(&g, left, y, tr("Transpose:"), has);
+         let r = Rect::from_min_size(pos2(vx, y + 2.0), vec2(vw, ROW_H - 4.0));
+-        if let Some(v) = drag_value(
++        // On an audio region this is its tone, in semitones.
++        if let Some((t, ri)) = sel.filter(|&(t, r)| p.tracks[t].regions[r].audio.is_some()) {
++            let tone = i32::from(crate::flex_edit::tone_of(p, t, ri));
++            let max = i32::from(crate::flex_edit::MAX_TONE);
++            if let Some(v) = drag_value(
++                ui,
++                &g,
++                r,
++                "region_tone",
++                tone,
++                (-max, max),
++                0,
++                signed(tone),
++                true,
++            ) {
++                crate::flex_edit::set_tone(p, t, ri, v as i8);
++            }
++        } else if let Some(v) = drag_value(
+             ui,
+             &g,
+             r,
+diff --git a/crates/prowave-app/src/menus.rs b/crates/prowave-app/src/menus.rs
+index 938f64f..92635f4 100644
+--- a/crates/prowave-app/src/menus.rs
++++ b/crates/prowave-app/src/menus.rs
+@@ -441,6 +441,23 @@ fn shortcut(label: &str) -> Option<KeyboardShortcut> {
+         "Delete" => return Some(KeyboardShortcut::new(Modifiers::NONE, Key::Delete)),
+         _ => {}
+     }
++    let edit_key = match label {
++        "Cut" => Some((Modifiers::COMMAND, Key::X)),
++        "Copy" => Some((Modifiers::COMMAND, Key::C)),
++        "Paste" => Some((Modifiers::COMMAND, Key::V)),
++        "Select All" => Some((Modifiers::COMMAND, Key::A)),
++        "Split at Playhead" => Some((Modifiers::COMMAND, Key::E)),
++        "Join" => Some((Modifiers::COMMAND, Key::J)),
++        "Go to Beginning" => Some((Modifiers::NONE, Key::Home)),
++        "Go to End" => Some((Modifiers::NONE, Key::End)),
++        "Zoom In" => Some((Modifiers::NONE, Key::Plus)),
++        "Zoom Out" => Some((Modifiers::NONE, Key::Minus)),
++        "Zoom to Fit" => Some((Modifiers::NONE, Key::Z)),
++        _ => None,
++    };
++    if let Some((modifiers, key)) = edit_key {
++        return Some(KeyboardShortcut::new(modifiers, key));
++    }
+     let interface_key = match label {
+         "Bigger Interface" => Some(Key::Equals),
+         "Smaller Interface" => Some(Key::Minus),
+@@ -1159,6 +1176,7 @@ pub fn handle_keys(ctx: &egui::Context, p: &mut Project, s: &mut crate::UiState)
+             }
+         }
+     }
++    arrange_keys(ctx, p, s);
+     // Redo first: matching Cmd+Z ignores an extra Shift. Ctrl+Y is Redo on Windows and Linux.
+     let redo = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+     let redo_y = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+@@ -1189,6 +1207,94 @@ pub fn handle_keys(ctx: &egui::Context, p: &mut Project, s: &mut crate::UiState)
+     }
+ }
+ 
++/// Editing and transport keys for the Tracks area, as most DAWs have them.
++fn arrange_keys(ctx: &egui::Context, p: &mut Project, s: &mut crate::UiState) {
++    let run = |label: &str, p: &mut Project, s: &mut crate::UiState| {
++        if enabled(label, p, s) {
++            apply(label, p, s);
++        }
++    };
++    // While the Piano Roll is being edited these would hit the regions behind it.
++    if !s.piano_focus {
++        // egui reports Ctrl/Cmd + C, X and V as clipboard events, not as keys.
++        let (copy, cut, paste) = ctx.input(|i| {
++            let has = |f: fn(&egui::Event) -> bool| i.events.iter().any(f);
++            (
++                has(|e| matches!(e, egui::Event::Copy)),
++                has(|e| matches!(e, egui::Event::Cut)),
++                has(|e| matches!(e, egui::Event::Paste(_))),
++            )
++        });
++        if (copy || cut) && s.tracks.selected.is_some() {
++            run(if cut { "Cut" } else { "Copy" }, p, s);
++            // A Paste event only arrives when the system clipboard holds some text.
++            ctx.copy_text("Pro Wave regions".into());
++        }
++        if paste {
++            run("Paste", p, s);
++        }
++        for (key, label) in [
++            (Key::A, "Select All"),
++            (Key::E, "Split at Playhead"),
++            (Key::J, "Join"),
++        ] {
++            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
++                run(label, p, s);
++            }
++        }
++        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::D)) {
++            crate::tracks_area::repeat_selected(p, &mut s.tracks);
++        }
++        // Alt + Up / Down: the tone of the selected audio regions.
++        for (key, step) in [(Key::ArrowUp, 1), (Key::ArrowDown, -1)] {
++            if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, key)) {
++                for (t, r) in s.tracks.selection() {
++                    let tone = crate::flex_edit::tone_of(p, t, r);
++                    crate::flex_edit::set_tone(p, t, r, tone.saturating_add(step));
++                }
++            }
++        }
++    }
++    // Single keys: only without Ctrl or Alt, and not while the letters play notes.
++    let plain = ctx.input(|i| !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt);
++    if !plain || s.typing.open {
++        return;
++    }
++    let pressed = |key: Key| ctx.input(|i| i.key_pressed(key));
++    if pressed(Key::Home) {
++        run("Go to Beginning", p, s);
++    }
++    if pressed(Key::End) {
++        run("Go to End", p, s);
++    }
++    if s.piano_focus {
++        return;
++    }
++    if pressed(Key::Plus) || pressed(Key::Equals) {
++        run("Zoom In", p, s);
++    }
++    if pressed(Key::Minus) {
++        run("Zoom Out", p, s);
++    }
++    if pressed(Key::Z) {
++        run("Zoom to Fit", p, s);
++    }
++    if pressed(Key::L) {
++        p.cycle = !p.cycle;
++    }
++    if pressed(Key::R) {
++        run("Record", p, s);
++    }
++    if let Some(t) = p.tracks.get_mut(p.selected_track) {
++        if pressed(Key::M) {
++            t.mute = !t.mute;
++        }
++        if pressed(Key::S) {
++            t.solo = !t.solo;
++        }
++    }
++}
++
+ /// The menu bar. Returns where its contents end, so the rest of the row can be used (on Linux
+ /// it holds the window buttons and moves the window, see `window_chrome`).
+ pub fn menu_bar(ui: &mut egui::Ui, p: &mut Project, s: &mut crate::UiState) -> f32 {
+@@ -1572,4 +1678,59 @@ mod tests {
+         apply("English (Default)", &mut p, &mut s);
+         assert!(checked("English (Default)", &p, &s));
+     }
++
++    #[test]
++    fn arrange_keys_copy_paste_split_zoom_and_mute() {
++        let mut h = crate::ui_test::Harness::new(800.0, 600.0);
++        let mut p = Project::empty();
++        let t = p.add_track(crate::model::TrackKind::Instrument);
++        p.tracks[t].regions.clear();
++        p.selected_track = t;
++        let mut s = crate::UiState::new();
++        p.add_midi_region(t, 1.0, 4.0).unwrap();
++        s.tracks.select_only(t, 0);
++        let key = |key, modifiers| egui::Event::Key {
++            key,
++            physical_key: None,
++            pressed: true,
++            repeat: false,
++            modifiers,
++        };
++        let mut send = |p: &mut Project, s: &mut crate::UiState, e: egui::Event| {
++            let modifiers = match &e {
++                egui::Event::Key { modifiers, .. } => *modifiers,
++                _ => Modifiers::NONE,
++            };
++            h.frame_with(modifiers, vec![e], |ui| handle_keys(ui.ctx(), p, s));
++            h.frame(vec![], |_| {});
++        };
++        send(&mut p, &mut s, egui::Event::Copy);
++        p.position_beats = 8.0;
++        send(
++            &mut p,
++            &mut s,
++            egui::Event::Paste("Pro Wave regions".into()),
++        );
++        assert_eq!(p.tracks[t].regions.len(), 2);
++        s.tracks.select_only(t, 0);
++        send(&mut p, &mut s, key(Key::D, Modifiers::COMMAND));
++        assert_eq!(p.tracks[t].regions.len(), 3);
++        s.tracks.select_only(t, 0);
++        p.position_beats = 2.0;
++        send(&mut p, &mut s, key(Key::E, Modifiers::COMMAND));
++        assert_eq!(p.tracks[t].regions.len(), 4);
++        let w = s.tracks.bar_w;
++        send(&mut p, &mut s, key(Key::Equals, Modifiers::NONE));
++        assert!(s.tracks.bar_w > w);
++        send(&mut p, &mut s, key(Key::Minus, Modifiers::NONE));
++        assert!((s.tracks.bar_w - w).abs() < 0.01);
++        send(&mut p, &mut s, key(Key::M, Modifiers::NONE));
++        assert!(p.tracks[t].mute);
++        // Ctrl+S is Save, not Solo; with Musical Typing open the letters are notes.
++        send(&mut p, &mut s, key(Key::S, Modifiers::COMMAND));
++        assert!(!p.tracks[t].solo);
++        s.typing.open = true;
++        send(&mut p, &mut s, key(Key::S, Modifiers::NONE));
++        assert!(!p.tracks[t].solo);
++    }
+ }
+diff --git a/crates/prowave-app/src/piano_roll.rs b/crates/prowave-app/src/piano_roll.rs
+index cffb5a6..12d3e1f 100644
+--- a/crates/prowave-app/src/piano_roll.rs
++++ b/crates/prowave-app/src/piano_roll.rs
+@@ -734,9 +734,23 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
+         .input(|i| i.pointer.hover_pos())
+         .is_some_and(|pt| editor.contains(pt))
+     {
+-        let (d, m) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers));
+-        if m.command && d.y != 0.0 {
+-            v.beat_px = (v.beat_px * (1.0 + d.y * 0.003)).clamp(12.0, 400.0);
++        // egui turns Ctrl/Cmd + wheel (and a pinch) into `zoom_delta`, with no scroll delta.
++        let (d, m, zoom, hover) = ui.input(|i| {
++            let hover = i.pointer.hover_pos().unwrap_or(grid.min);
++            (i.smooth_scroll_delta, i.modifiers, i.zoom_delta(), hover)
++        });
++        if zoom != 1.0 {
++            let at = (hover.x - grid.left()).max(0.0);
++            let old = v.beat_px;
++            v.beat_px = (old * zoom).clamp(12.0, 400.0);
++            v.scroll_x = (at + v.scroll_x) * (v.beat_px / old) - at;
++        } else if m.alt {
++            if d.y != 0.0 {
++                let at = (hover.y - grid.top()).max(0.0);
++                let old = v.key_h;
++                v.key_h = (old * (d.y * 0.005).exp()).clamp(6.0, 30.0);
++                v.scroll_y = (at + v.scroll_y) * (v.key_h / old) - at;
++            }
+         } else if m.shift {
+             v.scroll_x -= d.y + d.x;
+         } else {
+diff --git a/crates/prowave-app/src/project_io.rs b/crates/prowave-app/src/project_io.rs
+index 18297a3..32d0eec 100644
+--- a/crates/prowave-app/src/project_io.rs
++++ b/crates/prowave-app/src/project_io.rs
+@@ -105,6 +105,10 @@ fn flex_from_doc(d: &prowave_project::FlexDoc, original: AudioFile) -> crate::fl
+     crate::flex_edit::FlexEdit {
+         markers,
+         pitch,
++        tone: d
++            .tone
++            .clamp(-crate::flex_edit::MAX_TONE, crate::flex_edit::MAX_TONE),
++        tone_only: d.tone_only,
+         ..crate::flex_edit::FlexEdit::new(original, mode)
+     }
+ }
+@@ -607,6 +611,8 @@ pub fn to_doc(p: &Project) -> (ProjectDoc, Vec<MediaFile>) {
+                     flex: r.audio.as_ref().and_then(|a| a.flex.as_ref()).map(|f| {
+                         prowave_project::FlexDoc {
+                             mode: f.mode.name().into(),
++                            tone: f.tone,
++                            tone_only: f.tone_only,
+                             markers: f.markers.iter().map(|m| [m.src, m.dst]).collect(),
+                             pitch: f
+                                 .pitch
+@@ -2293,6 +2299,8 @@ pub(crate) mod tests {
+             channels: 2,
+         };
+         let doc = prowave_project::FlexDoc {
++            tone: 100,
++            tone_only: false,
+             mode: "Nonsense".into(),
+             markers: vec![
+                 [f64::NAN, 1.0],
+diff --git a/crates/prowave-app/src/region_edit.rs b/crates/prowave-app/src/region_edit.rs
+index 6de7ffc..0d6952c 100644
+--- a/crates/prowave-app/src/region_edit.rs
++++ b/crates/prowave-app/src/region_edit.rs
+@@ -123,7 +123,9 @@ const TOUCH: f64 = 1e-3;
+ 
+ /// Whether a region can be cut and joined: all but a Flex Time or Flex Pitch audio region.
+ fn editable(r: &Region) -> bool {
+-    r.audio.as_ref().is_none_or(|a| a.flex.is_none())
++    r.audio
++        .as_ref()
++        .is_none_or(|a| a.flex.as_ref().is_none_or(|f| f.tone_only))
+ }
+ 
+ /// Cuts MIDI notes and controllers `at` beats into two pieces. The left piece keeps what starts
+@@ -321,7 +323,12 @@ fn audio_follows(p: &Project, a: &Region, b: &Region) -> bool {
+     } else {
+         xs + xl == ys
+     };
+-    x.file.path == y.file.path && ea == eb && touches(p, a, b) && frames_follow
++    let tone = |a: &crate::model::AudioRegion| a.flex.as_ref().map_or(0, |f| f.tone);
++    x.file.path == y.file.path
++        && tone(x) == tone(y)
++        && ea == eb
++        && touches(p, a, b)
++        && frames_follow
+ }
+ 
+ /// Whether the regions (earliest first) join into one: all MIDI regions (plain or made from
+diff --git a/crates/prowave-app/src/tracks_area.rs b/crates/prowave-app/src/tracks_area.rs
+index 39bb912..7c8d423 100644
+--- a/crates/prowave-app/src/tracks_area.rs
++++ b/crates/prowave-app/src/tracks_area.rs
+@@ -493,7 +493,7 @@ const FLEX_GRAB_W: f32 = 6.0;
+ /// the length of the sound it plays, in seconds. `full` is where the region is.
+ fn flex_marker_under(p: &Project, t: usize, r: usize, full: Rect, x: f32) -> Option<(usize, f64)> {
+     let a = p.tracks.get(t)?.regions.get(r)?.audio.as_ref()?;
+-    let f = a.flex.as_ref()?;
++    let f = a.flex.as_ref().filter(|f| !f.tone_only)?;
+     // The scale is the length of the Flex result, not of the file it replaces: after a drag
+     // the sound is longer (or shorter) than the original.
+     let secs = f.length().max(1e-3);
+@@ -517,7 +517,7 @@ fn flex_double_click(
+     x: f32,
+ ) -> Option<&'static str> {
+     let a = p.tracks.get_mut(t)?.regions.get_mut(r)?.audio.as_mut()?;
+-    let f = a.flex.as_mut()?;
++    let f = a.flex.as_mut().filter(|f| !f.tone_only)?;
+     let secs = f.length().max(1e-3);
+     let per_sec = f64::from(full.width()) / secs;
+     if per_sec <= 0.0 {
+@@ -1726,7 +1726,7 @@ pub(crate) fn delete_selected(p: &mut Project, v: &mut TracksView) {
+     p.song_rev += 1;
+ }
+ 
+-fn repeat_selected(p: &mut Project, v: &mut TracksView) {
++pub(crate) fn repeat_selected(p: &mut Project, v: &mut TracksView) {
+     let mut made = Vec::new();
+     for (t, r) in v.selection() {
+         let Some(src) = p.tracks.get(t).and_then(|tr| tr.regions.get(r)).cloned() else {
+@@ -2151,7 +2151,12 @@ fn draw_region(
+     // A Flex edit: its mode in the corner of the name bar and its markers over the waveform.
+     if let Some(f) = region.audio.as_ref().and_then(|a| a.flex.as_ref()) {
+         if head.width() > 90.0 {
+-            let mark = if f.pitch.is_empty() {
++            let mark = if f.tone_only {
++                match f.tone {
++                    0 => String::new(),
++                    t => format!("{t:+} st"),
++                }
++            } else if f.pitch.is_empty() {
+                 crate::flex_edit::mode_label(f.mode).to_string()
+             } else {
+                 format!("{} ♪", crate::flex_edit::mode_label(f.mode))
+@@ -2888,12 +2893,22 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &crate::mixer
+     // ---- wheel: scroll; Shift = horizontal; Ctrl/Cmd = horizontal zoom around the pointer
+     let hover = ui.input(|i| i.pointer.hover_pos());
+     if hover.is_some_and(|pt| lanes.contains(pt) || headers.contains(pt) || ruler.contains(pt)) {
+-        let (delta, mods) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers));
+-        if mods.command && delta.y != 0.0 {
+-            let pointer_x = hover.map_or(lanes.left(), |p| p.x);
++        // egui turns Ctrl/Cmd + wheel (and a pinch) into `zoom_delta`, with no scroll delta.
++        let (delta, mods, zoom) =
++            ui.input(|i| (i.smooth_scroll_delta, i.modifiers, i.zoom_delta()));
++        if zoom != 1.0 {
++            let pointer_x = hover.map_or(lanes.left(), |p| p.x).max(lanes.left());
+             let beat_at = (pointer_x - lanes.left() + v.scroll_x) / (v.bar_w / bpb as f32);
+-            v.bar_w = (v.bar_w * (1.0 + delta.y * 0.003)).clamp(6.0, 600.0);
++            v.bar_w = (v.bar_w * zoom).clamp(6.0, 600.0);
+             v.scroll_x = beat_at * (v.bar_w / bpb as f32) - (pointer_x - lanes.left());
++        } else if mods.alt {
++            // Alt + wheel: track height, keeping what is under the pointer in place.
++            if delta.y != 0.0 {
++                let at = (hover.map_or(lanes.top(), |p| p.y) - lanes.top()).max(0.0);
++                let old = v.row_h;
++                v.row_h = (old * (delta.y * 0.005).exp()).clamp(36.0, 140.0);
++                v.scroll_y = (at + v.scroll_y) * (v.row_h / old) - at;
++            }
+         } else if mods.shift {
+             v.scroll_x -= delta.y + delta.x;
+         } else {
+@@ -4032,6 +4047,50 @@ mod row_tests {
+         out.textures_delta.clear();
+     }
+ 
++    #[test]
++    fn ctrl_wheel_zooms_around_the_pointer_and_alt_wheel_changes_track_height() {
++        let mut p = Project::empty();
++        let mut s = UiState::new();
++        let meters = crate::mixer::Meters::default();
++        let ctx = egui::Context::default();
++        let at = pos2(700.0, 200.0);
++        let mut frame = 0;
++        let mut wheel = |p: &mut Project, s: &mut UiState, modifiers: egui::Modifiers| {
++            for i in 0..30 {
++                let mut events = vec![
++                    egui::Event::ModifiersChanged(modifiers),
++                    egui::Event::PointerMoved(at),
++                ];
++                if i == 0 {
++                    events.push(egui::Event::MouseWheel {
++                        unit: egui::MouseWheelUnit::Line,
++                        delta: vec2(0.0, 1.0),
++                        phase: egui::TouchPhase::Move,
++                        source: egui::MouseWheelSource::Unknown,
++                        modifiers,
++                    });
++                }
++                let raw = egui::RawInput {
++                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
++                    time: Some({
++                        frame += 1;
++                        f64::from(frame) / 60.0
++                    }),
++                    events,
++                    ..Default::default()
++                };
++                let mut out = ctx.run_ui(raw, |ui| show(ui, p, s, &meters));
++                out.textures_delta.clear();
++            }
++        };
++        let (w, h) = (s.tracks.bar_w, s.tracks.row_h);
++        wheel(&mut p, &mut s, egui::Modifiers::COMMAND);
++        assert!(s.tracks.bar_w > w, "{w} -> {}", s.tracks.bar_w);
++        assert_eq!(s.tracks.row_h, h);
++        wheel(&mut p, &mut s, egui::Modifiers::ALT);
++        assert!(s.tracks.row_h > h, "{h} -> {}", s.tracks.row_h);
++    }
++
+     #[test]
+     fn the_pencil_draws_a_midi_region_by_click_and_drag_in_the_tracks_area() {
+         use egui::{Event, PointerButton};
+diff --git a/crates/prowave-app/src/ui_test.rs b/crates/prowave-app/src/ui_test.rs
+index b2f154a..7ea500a 100644
+--- a/crates/prowave-app/src/ui_test.rs
++++ b/crates/prowave-app/src/ui_test.rs
+@@ -32,6 +32,26 @@ impl Harness {
+         out.textures_delta.clear();
+     }
+ 
++    /// Runs one frame with `events` while `modifiers` are held.
++    pub fn frame_with(
++        &mut self,
++        modifiers: Modifiers,
++        events: Vec<Event>,
++        mut ui: impl FnMut(&mut Ui),
++    ) {
++        self.time += 1.0 / 60.0;
++        let input = RawInput {
++            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
++            time: Some(self.time),
++            events: std::iter::once(Event::ModifiersChanged(modifiers))
++                .chain(events)
++                .collect(),
++            ..RawInput::default()
++        };
++        let mut out = self.ctx.run_ui(input, |u| ui(u));
++        out.textures_delta.clear();
++    }
++
+     /// A frame without input (widgets register where they are).
+     pub fn settle(&mut self, mut ui: impl FnMut(&mut Ui)) {
+         for _ in 0..2 {
+diff --git a/crates/prowave-project/src/lib.rs b/crates/prowave-project/src/lib.rs
+index 01f39b4..894c1a1 100644
+--- a/crates/prowave-project/src/lib.rs
++++ b/crates/prowave-project/src/lib.rs
+@@ -136,6 +136,10 @@ pub struct FlexDoc {
+     pub markers: Vec<[f64; 2]>,
+     /// Flex Pitch: [start, end] (seconds from the region's start) and semitones.
+     pub pitch: Vec<FlexPitchDoc>,
++    /// The whole region moved in pitch, in semitones.
++    pub tone: i8,
++    /// Flex itself is off: the edit only changes the tone.
++    pub tone_only: bool,
+ }
+ 
+ #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
