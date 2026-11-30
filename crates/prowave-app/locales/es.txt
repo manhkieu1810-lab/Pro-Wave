@@ -667,6 +667,8 @@ Remove Flex Edits = Quitar ediciones Flex
 Flex Pitch = Flex Pitch
 Correct Pitch to Key = Corregir afinación a la tonalidad
 Create MIDI Track from Flex Pitch = Crear pista MIDI desde Flex Pitch
+Keep Formants = Conservar formantes
+Let Formants Follow Pitch = Dejar que los formantes sigan la afinación
 Clear Groove Track = Quitar pista de groove
 Set as Groove Track = Establecer como pista de groove
 Stop Following Groove Track = Dejar de seguir la pista de groove
@@ -943,3 +945,6 @@ The audio file {} plays on no track that is imported, so it is on a track of its
 the engine did not take the project in time; no file was written = el motor no aceptó el proyecto a tiempo; no se escribió ningún archivo
 the bounce has not finished = el bounce aún no ha terminado
 cannot bounce: there is no audio output = no se puede hacer el bounce: no hay salida de audio
+Plug-in UI: = Interfaz del plug-in:
+Sliders = Deslizadores
+Sliders is the portable default. Editor uses the plug-in's own window where supported. = Regler es el valor predeterminado portátil. Editor usa la ventana propia del complemento cuando se admite.

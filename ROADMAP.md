@@ -85,13 +85,13 @@ This is exhaustive. Based on Logic Pro 10.7 / 11.
 **Must clone all, with identical controls for preset compatibility:**
 
 **Dynamics:**
-- Compressor: Models Platinum Digital, Studio VCA, Studio FET, Vintage VCA, Vintage FET, Vintage Opto. Threshold, Ratio, Knee, Attack, Release, Auto Gain, Sidechain filter, Mix
+- Compressor: Models Platinum Digital, Studio VCA, Studio FET, Vintage VCA, Vintage FET (done as **Hornet Compressor**), Vintage Opto. Threshold, Ratio, Knee, Attack, Release, Auto Gain, Sidechain filter, Mix. Pedalboard compressor pedals: done as **Vortex Pulse**
 - Limiter, Adaptive Limiter, Multipressor (4-band compressor), Enveloper (transient shaper), Noise Gate, Expander, DeEsser 2, Surround Compressor
 
 **EQ:**
 - Channel EQ: 8-band parametric, Analyzer (FFT), Analyzer Pre/Post, Q-Couple, Gain-Q-Couple, 20Hz-20kHz, 4x oversampling
 - Linear Phase EQ (same as Channel EQ but linear phase)
-- Vintage EQs: Vintage Graphic EQ (API 560 style), Vintage Tube EQ (Pultec), Vintage Console EQ (Neve)
+- Vintage EQs: Vintage Graphic EQ (API 560 style; to do), Vintage Tube EQ (Pultec; done as **Pult EQ**), Vintage Console EQ (Neve; done as **Kestrel EQ**, issue #192)
 - Single Band EQs, Match EQ (EQ matching)
 
 **Filter:**
@@ -260,7 +260,8 @@ Rules: small diffs, `cargo xtask check` green, one commit per finding.
    follow the project tempo), Flex Pitch (YIN, correct to key, MIDI from audio) and Groove Track
    (MIDI followers). Flex markers by mouse (dragged to stretch the sound, added with a
    double-click, removed with another) done 2026-11-11. Not done: per-note Flex Pitch editing,
-   audio followers.
+   audio followers. Polyphonic Flex Time and Flex Pitch moved to the Tideway vocoder on
+   2026-11-29, with Keep Formants.
    ✅ Hardening of that work (2026-10-24): the Flex sounds live in the user's config folder, are
    cleared after 14 days and keyed by the recording's size and date; a project file cannot ask
    for more than 4096 Flex markers or pitch moves; at most 4 Flex sounds are made at once; a file
@@ -374,7 +375,7 @@ positions (fixed, tested), prefetch size now follows the number of clips.
 The items below marked done are in 0.2.2 (see CHANGELOG.md for the full list, and its known
 limitations at the end of the section). Still open, in the order the work would take them:
 
-- Plug-in hosting: CLAP, VST3 and Audio Unit effects load in the Audio FX slots (`prowave-plugin-host`, done 2026-11-14), with the Plugin Manager and a scan in a separate process. Each plug-in runs in a process of its own on macOS and Linux, shows its own window on macOS, and its parameters can be automated. Fixed 2026-11-23 (#163): clicking the plug-in search no longer closes the menu, long lists scroll, and VST3 bundles whose library has another name are found. Not done: instruments, the process of its own on Windows, the plug-ins' own windows on Windows and Linux.
+- Plug-in hosting: CLAP, VST3 and Audio Unit effects load in the Audio FX slots (`prowave-plugin-host`, done 2026-11-14), with the Plugin Manager and a scan in a separate process. Each plug-in runs in a process of its own on macOS and Linux, shows its own window on macOS and (from 0.3.4) on Linux/X11 for CLAP and VST3, and its parameters can be automated. Fixed 2026-11-23 (#163): clicking the plug-in search no longer closes the menu, long lists scroll, and VST3 bundles whose library has another name are found. Not done: instruments, the process of its own on Windows, the plug-ins' own windows on Windows.
 - Audio output device and I/O buffer size in Project Settings > Audio (needs an engine stream restart).
 - Convert to New Sampler Track (needs a sampler instrument).
 - Show Chord Track and Show Arrangement Track (new data models).
@@ -396,6 +397,55 @@ limitations at the end of the section). Still open, in the order the work would 
   on a drum track, and a recorded take keeps every frame (the device delay is skipped by the
   region, so a wrong delay cannot empty a take) and a silent input is noticed. Recording is not
   tried on real Windows or macOS microphones here.
+- **Next (not released yet):** Kestrel EQ (issue #192), the console-style EQ of Logic's Vintage EQ
+  family: switched HPF, low shelf, mid bell, a 12 kHz high shelf and a transformer Drive. It has
+  not been compared by ear with a hardware console. Vintage Graphic EQ (API 560 style) is still to do.
+  Mosaic Decimator (bit and sample-rate reduction) and Dustbowl Lo-Fi (wow, flutter, drive, hiss,
+  crackle, band limit) from issue #183, written as built-in effects instead of bundling LADSPA
+  binaries; more names from that issue's list are to come.
+- **`prowave-dsp-kit` (port of the `dsp` processor, in parts):** all 11 parts done (chain with
+  latency alignment, draining and the effects' own tails, argument parsing, selectors, all
+  biquads, gain/mult/add, mid/side, crossfeed, remix, noise, dither with noise shaping,
+  decorrelate, delay with fractional all-pass and modulation, reverse IIR (`-r` of the biquads,
+  with the chain optimiser that merges them), FIR by FFT convolution and
+  partitioned (`fir`, `fir_p`), `sinc`, `hilbert`, the `resample` converter, the `matrix4` decoder, the multiband `matrix4_mb` (delay estimator,
+  all-pass filter banks, crosstalk cancellation), the `levels` and `stats` meters (readings
+  returned by `Chain::reports`), effect blocks `{ … }` with channel masks, `!` and `\word`, and the
+  catalog of Pro Wave names, and the optimiser's merges of neighbouring gain/mult, add, delay,
+  biquad and dither effects, following channels through remixes, effects files (`@file`, read
+  through a host callback, with the original's comments, quoting and `%r %k %c ~/` paths) and
+  `new_thread` (an optimiser barrier), and `watch` (a sub-chain from a file that the host
+  reloads, with the original's 100 ms crossfade); 216 cases compared with the original sample by
+  sample, the `stats` tables as text). Still to do in the app: watch the files of `watch`
+  effects and call `WatchHandle::reload` when they change, and supply the `@file` reader. Filter files are not
+  read by the port (`coefs:` lists and in-memory filters are); the file and sound-card backends,
+  zita-convolver (it falls back to `fir_p`, as the original does without it) and the LADSPA
+  frontend are not ported: Pro Wave has its own.
+- **Tracks ruler, Tideway, Hornet and Vortex Pulse (not released yet; 2026-11-28 and 29):**
+  - **Ruler (#217):** the Tracks area's ruler follows the zoom: bar numbers thin out when zoomed
+    out; zoomed in the beats get lines and numbers (short, then in full, "5.2"), then the 16th-note
+    divisions ("5.2.3"). A row of numbers shows only when its widest label fits.
+  - **Tideway (#218, #219, #221):** a second time and pitch method in `prowave-stretch`
+    next to WSOLA: **Undertow**, a phase-locked vocoder (streaming, factors changeable while it
+    runs, mid/side stereo), **Vowel Anchor** (formant keeping) and **Tideway** (the streaming
+    wrapper). Flex Time **Polyphonic** and every **Flex Pitch** move use it now (the other modes
+    keep WSOLA, whose attacks are sharper); right-click a region > Flex Pitch > **Keep Formants**
+    (saved with the project). A chord's note level wobbles under 5 % (WSOLA: up to 10 %) and a
+    voice moved up a fourth keeps its formants within 1.3 dB (16.6 dB off without). Ported to
+    Rust from a GPL-2.0-or-later library and compared with it on 14 cases. Not done: Flex Pitch
+    gain, drift and vibrato per note, and a Formant control in the Flex Pitch editor itself.
+  - **Hornet Compressor (#222, #223):** a FET-style peak compressor (Logic: Vintage FET) written
+    from scratch (a licence-free reference could not be ported): Input drives a fixed threshold,
+    Attack and Release 1 to 7, Ratio 4/8/12/20/All, Mix, Stereo Link, with its own faceplate
+    (curve, GR meter, three dial groups). Not done: Auto Gain, a sidechain filter and the other
+    Compressor models (Platinum Digital, Studio VCA, Studio FET, Vintage VCA, Vintage Opto).
+  - **Vortex Pulse (#224):** a compression sustainer pedal (Logic: the Pedalboard's compressor
+    pedals): Level, Tone, Attack, Sustain and a 1986 / Later VCA switch, drawn as the pedal. Ported
+    to Rust from a GPL-2.0-or-later program and compared with it on 14 cases (about -120 dB).
+    It adds about 2.6 % distortion and costs about 120 ns per stereo sample.
+- **0.3.4:** Hosted CLAP and VST3 plug-ins render their own designed window on Linux/X11 when
+  Editor is chosen in Plugin Manager (issue #189); Sliders stays the portable default and is still
+  used when a plug-in has no editor. Native editors on Windows are still not hosted.
 
 ## Since 0.2.2 (2026-11-09; this is release 0.3.0)
 
@@ -520,15 +570,15 @@ test of all the features above on Windows and macOS.
 
 ### Phase 3: Flex & Smart Tempo (Weeks 19-24) — Logic's secret sauce
 - [ ] Smart Tempo Editor: detect tempo from audio (✅ one region, steady tempo), edit downbeats, multitrack analysis
-- [ ] Flex Time: Implement 5 modes - Slicing (use `aubio` onset detection), Rhythmic, Monophonic (use `rubberband` or `signalsmith`), Polyphonic (Elastique-like via `rubberband`), Tempophone, Speed
-- [ ] Flex Pitch: Pitch detection (YIN via `aubio` or `pitch-detection` crate), per-note editing, Gain, Drift, Vibrato, Formant
+- [ ] Flex Time: Implement 5 modes - Slicing (use `aubio` onset detection), Rhythmic, Monophonic (use `rubberband` or `signalsmith`), Polyphonic (done 2026-11-29 with the Tideway phase vocoder, not Elastique), Tempophone, Speed
+- [ ] Flex Pitch: Pitch detection (YIN via `aubio` or `pitch-detection` crate), per-note editing, Gain, Drift, Vibrato, Formant (Keep Formants for the whole region done 2026-11-29)
 - [ ] Groove Track: master track that other tracks follow (extract groove, apply)
 - [ ] Audio Track Editor integration
 - **DoD:** Import vocal, Flex Pitch correct to scale, Flex Time quantize to groove
 
 ### Phase 4: Mixer & Channel Strip (Weeks 25-30)
 - [~] Mixer UI: faders, pan, inserts (15 slots, Logic's limit, done), sends (8 slots, pre/post, done), VCA, Sends on Fader and Groups (done); stereo pan puck to do
-- [~] DSP (basic versions done: 3-band Channel EQ, 6-band Multi-Band EQ, Compressor, Noise Gate, Limiter, Overdrive): Channel EQ (8-band with FFT analyzer - use `rustfft` + `egui` plot), Compressor (6 models: Platinum, VCA, FET, Vintage VCA/FET/Opto with sidechain), Gate, Limiter, Overdrive
+- [~] DSP (basic versions done: 3-band Channel EQ, 6-band Multi-Band EQ, Pult EQ, Kestrel EQ, Compressor, Hornet Compressor, Vortex Pulse, Noise Gate, Limiter, Overdrive): Channel EQ (8-band with FFT analyzer - use `rustfft` + `egui` plot), Compressor (6 models: Platinum, VCA, FET, Vintage VCA/FET/Opto with sidechain), Gate, Limiter, Overdrive
 - [~] Automation (fader, pan and every effect setting with Read/Touch/Latch/Write, curved stretches: done): Track vs Region, Trim, two-handle Bezier curves, Automation Quick Access, Sample-accurate parameter automation
 - [~] Bus summing: 64-bit double (done), PDC (done for the effects' look-ahead; plug-in and instrument latency to do), Low Latency Mode
 - **DoD:** Mix 24 tracks with EQ/Comp on each, automation, PDC verified null test

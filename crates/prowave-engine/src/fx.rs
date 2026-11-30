@@ -7,8 +7,13 @@
 //! [`FxKind::params`] lists their names, ranges and defaults, and anything out of range or
 //! not finite is clamped, so a damaged project cannot make the output blow up.
 use crate::convolver::Convolver;
+use crate::dustbowl::DustState;
+use crate::hornet::HornetState;
+use crate::kestrel_eq::KestrelState;
+use crate::mosaic::MosaicState;
 use crate::plugin::{BlockEffect, PluginSlot, PLUGIN_BLOCK};
 use crate::pult_eq::PultState;
+use crate::vortex_pulse::VortexState;
 use std::f32::consts::{PI, TAU};
 
 /// Most parameters one effect has.
@@ -37,6 +42,17 @@ pub enum FxKind {
     Plugin,
     /// Pult EQ: a Pultec-style tube equaliser (see [`crate::pult_eq`]).
     PultEq,
+    /// Kestrel EQ: a console-style channel EQ with an input transformer (see
+    /// [`crate::kestrel_eq`]).
+    KestrelEq,
+    /// Mosaic Decimator: a bit-depth and sample-rate reducer (see [`crate::mosaic`]).
+    Decimator,
+    /// Dustbowl Lo-Fi: worn tape and dusty vinyl (see [`crate::dustbowl`]).
+    LoFi,
+    /// Hornet Compressor: Pro Wave's FET-style peak compressor (see [`crate::hornet`]).
+    FetComp,
+    /// Vortex Pulse: a compression sustainer pedal (see [`crate::vortex_pulse`]).
+    VortexPulse,
 }
 
 /// One parameter of an effect.
@@ -263,6 +279,61 @@ const PULT_PARAMS: [ParamInfo; crate::pult_eq::idx::COUNT] = [
     p("Drive", 0.0, 10.0, 0.0, ""),
     p("Output", -12.0, 12.0, 0.0, "dB"),
 ];
+/// Kestrel EQ's dials (see `kestrel_eq.rs`): the selectors are whole numbers (0 is Off), the
+/// gains run in dB like the console's.
+const KESTREL_PARAMS: [ParamInfo; crate::kestrel_eq::idx::COUNT] = [
+    p("Mode", 0.0, 3.0, 1.0, ""),
+    p("Input", -24.0, 24.0, 0.0, "dB"),
+    p("Drive", 0.0, 100.0, 0.0, "%"),
+    p("Phase", 0.0, 1.0, 0.0, ""),
+    p("HPF", 0.0, 4.0, 0.0, ""),
+    p("Low Freq", 0.0, 4.0, 2.0, ""),
+    p("Low Gain", -16.0, 16.0, 0.0, "dB"),
+    p("Mid Freq", 0.0, 6.0, 3.0, ""),
+    p("Mid Gain", -18.0, 18.0, 0.0, "dB"),
+    p("High Gain", -16.0, 16.0, 0.0, "dB"),
+    p("Output", -24.0, 24.0, 0.0, "dB"),
+];
+/// Mosaic Decimator's dials (see `mosaic.rs`).
+const MOSAIC_PARAMS: [ParamInfo; crate::mosaic::idx::COUNT] = [
+    p("Bits", 1.0, 24.0, 24.0, "bit"),
+    pl("Rate", 500.0, 48_000.0, 48_000.0, "Hz"),
+    p("Dither", 0.0, 100.0, 0.0, "%"),
+    p("Mix", 0.0, 100.0, 100.0, "%"),
+    p("Output", -24.0, 12.0, 0.0, "dB"),
+];
+/// Dustbowl Lo-Fi's dials (see `dustbowl.rs`): 20 Hz of Low Cut and 20 kHz of High Cut are off.
+const DUSTBOWL_PARAMS: [ParamInfo; crate::dustbowl::idx::COUNT] = [
+    pl("Low Cut", 20.0, 2_000.0, 90.0, "Hz"),
+    pl("High Cut", 1_000.0, 20_000.0, 7_000.0, "Hz"),
+    p("Wow", 0.0, 100.0, 25.0, "%"),
+    p("Flutter", 0.0, 100.0, 15.0, "%"),
+    p("Drive", 0.0, 100.0, 20.0, "%"),
+    p("Hiss", 0.0, 100.0, 15.0, "%"),
+    p("Crackle", 0.0, 100.0, 0.0, "%"),
+    p("Mix", 0.0, 100.0, 100.0, "%"),
+    p("Output", -24.0, 12.0, 0.0, "dB"),
+];
+/// Hornet Compressor's dials (see `hornet.rs`): Attack and Release run 1 to 7 (7 the fastest),
+/// Ratio is a selector (4:1, 8:1, 12:1, 20:1, All) and Stereo Link a switch.
+const HORNET_PARAMS: [ParamInfo; crate::hornet::idx::COUNT] = [
+    p("Input", -24.0, 24.0, 0.0, "dB"),
+    p("Output", -24.0, 24.0, 0.0, "dB"),
+    p("Attack", 1.0, 7.0, 4.0, ""),
+    p("Release", 1.0, 7.0, 4.0, ""),
+    p("Ratio", 0.0, 4.0, 0.0, ""),
+    p("Mix", 0.0, 100.0, 100.0, "%"),
+    p("Stereo Link", 0.0, 1.0, 1.0, ""),
+];
+/// Vortex Pulse's dials (see `vortex_pulse.rs`): four pots from 0 to 10, noon at 5, and the
+/// VCA switch (0 is the 1986 part, 1 the later one).
+const VORTEX_PARAMS: [ParamInfo; crate::vortex_pulse::idx::COUNT] = [
+    p("Level", 0.0, 10.0, 5.0, ""),
+    p("Tone", 0.0, 10.0, 5.0, ""),
+    p("Attack", 0.0, 10.0, 5.0, ""),
+    p("Sustain", 0.0, 10.0, 5.0, ""),
+    p("VCA", 0.0, 1.0, 0.0, ""),
+];
 const AMP_PARAMS: [ParamInfo; 9] = [
     p("Amp", 0.0, 4.0, 0.0, ""),
     p("Gain", 0.0, 40.0, 12.0, "dB"),
@@ -473,7 +544,7 @@ fn limiter_len(sr: f32) -> usize {
 }
 
 impl FxKind {
-    pub const ALL: [FxKind; 14] = [
+    pub const ALL: [FxKind; 19] = [
         FxKind::ChannelEq,
         FxKind::Compressor,
         FxKind::MultiComp,
@@ -488,6 +559,11 @@ impl FxKind {
         FxKind::MultiEq,
         FxKind::Amp,
         FxKind::PultEq,
+        FxKind::KestrelEq,
+        FxKind::Decimator,
+        FxKind::LoFi,
+        FxKind::FetComp,
+        FxKind::VortexPulse,
     ];
 
     /// The name the mixer shows in the slot.
@@ -508,6 +584,11 @@ impl FxKind {
             FxKind::Amp => "Amp Designer",
             FxKind::Plugin => "Plug-in",
             FxKind::PultEq => "Pult EQ",
+            FxKind::KestrelEq => "Kestrel EQ",
+            FxKind::Decimator => "Mosaic Decimator",
+            FxKind::LoFi => "Dustbowl Lo-Fi",
+            FxKind::FetComp => "Hornet Compressor",
+            FxKind::VortexPulse => "Vortex Pulse",
         }
     }
 
@@ -545,6 +626,15 @@ impl FxKind {
             "amp designer" | "amp" | "guitar amp" => FxKind::Amp,
             "plug-in" | "plugin" | "ladspa" => FxKind::Plugin,
             "pult eq" | "pulteq" | "pultec eq" | "tube eq" => FxKind::PultEq,
+            "kestrel eq" | "kestreleq" | "console eq" | "vintage console eq" => FxKind::KestrelEq,
+            "mosaic decimator" | "mosaic" | "decimator" | "bitcrusher" | "bit crusher" => {
+                FxKind::Decimator
+            }
+            "dustbowl lo-fi" | "dustbowl" | "lo-fi" | "lofi" | "lo fi" => FxKind::LoFi,
+            "hornet compressor" | "hornet" | "fet compressor" | "vintage fet" => FxKind::FetComp,
+            "vortex pulse" | "vortex" | "compression sustainer" | "sustainer" => {
+                FxKind::VortexPulse
+            }
             _ => return None,
         })
     }
@@ -567,6 +657,11 @@ impl FxKind {
             FxKind::Amp => &AMP_PARAMS,
             FxKind::Plugin => &PLUGIN_PARAMS,
             FxKind::PultEq => &PULT_PARAMS,
+            FxKind::KestrelEq => &KESTREL_PARAMS,
+            FxKind::Decimator => &MOSAIC_PARAMS,
+            FxKind::LoFi => &DUSTBOWL_PARAMS,
+            FxKind::FetComp => &HORNET_PARAMS,
+            FxKind::VortexPulse => &VORTEX_PARAMS,
         }
     }
 
@@ -761,6 +856,9 @@ pub fn response_db(kind: FxKind, params: [f32; MAX_FX_PARAMS], freqs: &[f32], sr
         FxKind::PultEq if params[crate::pult_eq::idx::MODE].round() as i32 != 0 => {
             crate::pult_eq::filters(&params, sr).to_vec()
         }
+        FxKind::KestrelEq if params[crate::kestrel_eq::idx::MODE].round() as i32 != 0 => {
+            crate::kestrel_eq::filters(&params, sr).to_vec()
+        }
         _ => Vec::new(),
     };
     freqs
@@ -776,14 +874,14 @@ pub fn eq_response_db(params: [f32; MAX_FX_PARAMS], freqs: &[f32], sr: f32) -> V
 
 /// A delay line with linear interpolation. The buffer is a power of two long.
 #[derive(Clone, Debug)]
-struct Line {
-    buf: Vec<f32>,
+pub(crate) struct Line {
+    pub(crate) buf: Vec<f32>,
     pos: usize,
     mask: usize,
 }
 
 impl Line {
-    fn new(max_samples: usize) -> Self {
+    pub(crate) fn new(max_samples: usize) -> Self {
         let len = (max_samples + 2).next_power_of_two().max(4);
         Self {
             buf: vec![0.0; len],
@@ -793,14 +891,14 @@ impl Line {
     }
 
     #[inline]
-    fn push(&mut self, x: f32) {
+    pub(crate) fn push(&mut self, x: f32) {
         self.pos = (self.pos + 1) & self.mask;
         self.buf[self.pos] = x;
     }
 
     /// The sample written `delay` samples ago (a fraction is interpolated).
     #[inline]
-    fn read(&self, delay: f32) -> f32 {
+    pub(crate) fn read(&self, delay: f32) -> f32 {
         let d = delay.clamp(1.0, (self.mask - 1) as f32);
         let whole = d as usize;
         let frac = d - whole as f32;
@@ -1115,6 +1213,11 @@ enum State {
     Amp(Box<AmpState>),
     Plugin(Box<PluginSlot>),
     PultEq(Box<PultState>),
+    KestrelEq(Box<KestrelState>),
+    Mosaic(Box<MosaicState>),
+    Dust(Box<DustState>),
+    Hornet(Box<HornetState>),
+    Vortex(Box<VortexState>),
 }
 
 /// One effect with its state. Make it with [`Fx::new`] off the audio thread.
@@ -1181,6 +1284,11 @@ impl Fx {
             FxKind::Amp => State::Amp(Box::new(AmpState::new())),
             FxKind::Plugin => State::Plugin(Box::new(PluginSlot::empty())),
             FxKind::PultEq => State::PultEq(Box::new(PultState::new())),
+            FxKind::KestrelEq => State::KestrelEq(Box::new(KestrelState::new())),
+            FxKind::Decimator => State::Mosaic(Box::new(MosaicState::new())),
+            FxKind::LoFi => State::Dust(Box::new(DustState::new(sr))),
+            FxKind::FetComp => State::Hornet(Box::new(HornetState::new(sr))),
+            FxKind::VortexPulse => State::Vortex(Box::new(VortexState::new(sr))),
         };
         let mut fx = Self {
             kind,
@@ -1365,6 +1473,11 @@ impl Fx {
             }
             State::Plugin(s) => s.apply_settings(&pr),
             State::PultEq(s) => s.retune(&pr, sr),
+            State::KestrelEq(s) => s.retune(&pr, sr),
+            State::Mosaic(s) => s.retune(&pr, sr),
+            State::Dust(s) => s.retune(&pr, sr),
+            State::Hornet(s) => s.retune(&pr, sr),
+            State::Vortex(s) => s.retune(&pr, sr),
             State::Amp(s) => {
                 let model = &AMP_VOICES[pr[0].round().clamp(0.0, 4.0) as usize];
                 // The Gain knob is spread over the four valves, so each one clips in turn.
@@ -1443,6 +1556,8 @@ impl Fx {
             State::MultiComp(c) if !self.bypass => c.reduction.iter().fold(0.0, |m, r| m.max(*r)),
             State::Gate(g) if !self.bypass => db(g.gain),
             State::Limiter(l) if !self.bypass => db(l.gain),
+            State::Hornet(h) if !self.bypass => h.reduction_db(),
+            State::Vortex(v) if !self.bypass => v.reduction_db(),
             _ => 0.0,
         }
     }
@@ -1627,6 +1742,11 @@ impl Fx {
             State::Filter(f) => (f[0].tick(l), f[1].tick(r)),
             State::Plugin(s) => s.tick(l, r),
             State::PultEq(s) => s.process(&pr, l, r),
+            State::KestrelEq(s) => s.process(&pr, l, r),
+            State::Mosaic(s) => s.process(l, r),
+            State::Dust(s) => s.process(l, r),
+            State::Hornet(s) => s.process(l, r),
+            State::Vortex(s) => s.process(l, r),
             State::Amp(s) => {
                 let input = [l, r];
                 let mut out = [0f32; 2];
@@ -1781,6 +1901,11 @@ impl Fx {
             }
             State::Plugin(s) => s.reset(),
             State::PultEq(s) => s.reset(),
+            State::KestrelEq(s) => s.reset(),
+            State::Mosaic(s) => s.reset(),
+            State::Dust(s) => s.reset(),
+            State::Hornet(s) => s.reset(),
+            State::Vortex(s) => s.reset(),
             State::Amp(s) => {
                 s.input_hp.iter_mut().for_each(|b| *b = b.cleared());
                 s.pre_lp.iter_mut().for_each(|b| *b = b.cleared());

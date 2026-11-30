@@ -667,6 +667,8 @@ Remove Flex Edits = Flex 編集を削除
 Flex Pitch = Flex Pitch
 Correct Pitch to Key = キーに合わせてピッチを補正
 Create MIDI Track from Flex Pitch = Flex Pitch から MIDI トラックを作成
+Keep Formants = フォルマントを保持
+Let Formants Follow Pitch = フォルマントをピッチに追従させる
 Clear Groove Track = グルーブトラックを解除
 Set as Groove Track = グルーブトラックに設定
 Stop Following Groove Track = グルーブトラックに従うのをやめる
@@ -943,3 +945,6 @@ The audio file {} plays on no track that is imported, so it is on a track of its
 the engine did not take the project in time; no file was written = エンジンがプロジェクトを時間内に受け取れなかったため、ファイルは書き出されませんでした
 the bounce has not finished = バウンスはまだ終わっていません
 cannot bounce: there is no audio output = バウンスできません: オーディオ出力がありません
+Plug-in UI: = プラグイン UI：
+Sliders = スライダー
+Sliders is the portable default. Editor uses the plug-in's own window where supported. = スライダーは移植可能な既定設定です。エディターは、対応している場合、プラグイン自身のウィンドウを使用します。

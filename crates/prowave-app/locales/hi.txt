@@ -667,6 +667,8 @@ Remove Flex Edits = फ़्लेक्स संपादन हटाएँ
 Flex Pitch = फ़्लेक्स पिच
 Correct Pitch to Key = पिच को की के अनुसार ठीक करें
 Create MIDI Track from Flex Pitch = फ़्लेक्स पिच से MIDI ट्रैक बनाएँ
+Keep Formants = फ़ॉर्मेंट बनाए रखें
+Let Formants Follow Pitch = फ़ॉर्मेंट को पिच के साथ चलने दें
 Clear Groove Track = ग्रूव ट्रैक हटाएँ
 Set as Groove Track = ग्रूव ट्रैक बनाएँ
 Stop Following Groove Track = ग्रूव ट्रैक का अनुसरण बंद करें
@@ -943,3 +945,6 @@ The audio file {} plays on no track that is imported, so it is on a track of its
 the engine did not take the project in time; no file was written = इंजन ने प्रोजेक्ट समय पर स्वीकार नहीं किया; कोई फ़ाइल नहीं लिखी गई
 the bounce has not finished = बाउंस अभी पूरा नहीं हुआ है
 cannot bounce: there is no audio output = बाउंस नहीं हो सकता: कोई ऑडियो आउटपुट नहीं है
+Plug-in UI: = प्लग-इन UI:
+Sliders = स्लाइडर
+Sliders is the portable default. Editor uses the plug-in's own window where supported. = स्लाइडर पोर्टेबल डिफ़ॉल्ट है। एडिटर प्लग-इन की अपनी विंडो का उपयोग करता है, जहाँ समर्थित है।
